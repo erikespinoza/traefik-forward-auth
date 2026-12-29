@@ -1,6 +1,8 @@
 package provider
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 
@@ -137,4 +139,24 @@ func TestGenericOAuthGetUser(t *testing.T) {
 	assert.Nil(err)
 
 	assert.Equal("example@example.com", user.Email)
+}
+
+func TestGenericOAuthGetUserNon2xxStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	p := GenericOAuth{
+		AuthURL:      "https://provider.com/oauth2/auth",
+		TokenURL:     "https://provider.com/oauth2/token",
+		UserURL:      server.URL + "/userinfo",
+		ClientID:     "idtest",
+		ClientSecret: "sectest",
+	}
+	err := p.Setup()
+	assert.Nil(t, err)
+
+	_, err = p.GetUser("token")
+	assert.ErrorContains(t, err, "status 403")
 }

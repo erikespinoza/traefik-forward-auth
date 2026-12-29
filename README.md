@@ -31,7 +31,7 @@ A minimal forward authentication service that provides OAuth/SSO login and authe
     - [Global Authentication](#global-authentication)
     - [Selective Ingress Authentication in Kubernetes](#selective-ingress-authentication-in-kubernetes)
     - [Selective Container Authentication in Swarm](#selective-container-authentication-in-swarm)
-    - [Rules Based Authentication](#rules-based-authentication)
+    - [Selective Authentication](#selective-authentication)
   - [Operation Modes](#operation-modes)
     - [Overlay Mode](#overlay-mode)
     - [Auth Host Mode](#auth-host-mode)
@@ -151,7 +151,6 @@ Application Options:
   --log-level=[trace|debug|info|warn|error|fatal|panic] Log level (default: warn) [$LOG_LEVEL]
   --log-format=[text|json|pretty]                       Log format (default: text) [$LOG_FORMAT]
   --auth-host=                                          Single host to use when returning from 3rd party auth [$AUTH_HOST]
-  --config=                                             Path to config file [$CONFIG]
   --cookie-domain=                                      Domain to set auth cookie on, can be set multiple times [$COOKIE_DOMAIN]
   --insecure-cookie                                     Use insecure cookies [$INSECURE_COOKIE]
   --cookie-name=                                        Cookie Name (default: _forward_auth) [$COOKIE_NAME]
@@ -165,7 +164,6 @@ Application Options:
   --secret=                                             Secret used for signing (required) [$SECRET]
   --whitelist=                                          Only allow given email addresses, can be set multiple times [$WHITELIST]
   --port=                                               Port to listen on (default: 4181) [$PORT]
-  --rule.<name>.<param>=                                Rule definitions, param can be: "action", "rule" or "provider"
 
 Google Provider:
   --providers.google.client-id=                         Client ID [$PROVIDERS_GOOGLE_CLIENT_ID]
@@ -193,14 +191,10 @@ Help Options:
   -h, --help                                            Show this help message
 ```
 
-All options can be supplied in any of the following ways, in the following precedence (first is highest precedence):
+All options can be supplied in either of the following ways (first is highest precedence):
 
 1. **Command Arguments/Flags** - As shown above
 2. **Environment Variables** - As shown in square brackets above
-3. **File**
-    1. Use INI format (e.g. `url-path = _oauthpath`)
-    2. Specify the file location via the `--config` flag or `$CONFIG` environment variable
-    3. Can be specified multiple times, each file will be read in the order they are passed
 
 ### Option Details
 
@@ -237,7 +231,7 @@ All options can be supplied in any of the following ways, in the following prece
 
    For example, if the cookie domain `test.com` has been set, and a request comes in on `app1.test.com`, following authentication the auth cookie will be set for the whole `test.com` domain. As such, if another request is forwarded for authentication from `app2.test.com`, the original cookie will be sent and so the request will be allowed without further authentication.
 
-   Beware however, if using cookie domains whilst running multiple instances of traefik/traefik-forward-auth for the same domain, the cookies will clash. You can fix this by using a different `cookie-name` in each host/cluster or by using the same `cookie-secret` in both instances.
+   Beware however, if using cookie domains whilst running multiple instances of traefik/traefik-forward-auth for the same domain, the cookies will clash. You can fix this by using a different `cookie-name` in each host/cluster or by using the same `secret` in both instances.
 
 - `insecure-cookie`
 
@@ -314,53 +308,6 @@ All options can be supplied in any of the following ways, in the following prece
    For example, setting `--whitelist=thom@example.com --whitelist=alice@example.com` would mean that only those two exact users will be permitted. So thom@example.com would be allowed but john@example.com would not.
 
    For more details, please also read [User Restriction](#user-restriction) in the concepts section.
-
-- `rule`
-
-   Specify selective authentication rules. Rules are specified in the following format: `rule.<name>.<param>=<value>`
-
-   - `<name>` can be any string and is only used to group rules together
-   - `<param>` can be:
-       - `action` - same usage as [`default-action`](#default-action), supported values:
-           - `auth` (default)
-           - `allow`
-       - `domains` - optional, same usage as [`domain`](#domain)
-       - `provider` - same usage as [`default-provider`](#default-provider), supported values:
-           - `google`
-           - `oidc`
-       - `rule` - a rule to match a request, this uses traefik's v2 rule parser for which you can find the documentation here: https://docs.traefik.io/v2.0/routing/routers/#rule, supported values are summarised here:
-           - ``Headers(`key`, `value`)``
-           - ``HeadersRegexp(`key`, `regexp`)``
-           - ``Host(`example.com`, ...)``
-           - ``HostRegexp(`example.com`, `{subdomain:[a-z]+}.example.com`, ...)``
-           - ``Method(methods, ...)``
-           - ``Path(`path`, `/articles/{category}/{id:[0-9]+}`, ...)``
-           - ``PathPrefix(`/products/`, `/articles/{category}/{id:[0-9]+}`)``
-           - ``Query(`foo=bar`, `bar=baz`)``
-       - `whitelist` - optional, same usage as whitelist`](#whitelist)
-
-   For example:
-   ```
-   # Allow requests that being with `/api/public` and contain the `Content-Type` header with a value of `application/json`
-   rule.1.action = allow
-   rule.1.rule = PathPrefix(`/api/public`) && Headers(`Content-Type`, `application/json`)
-
-   # Allow requests that have the exact path `/public`
-   rule.two.action = allow
-   rule.two.rule = Path(`/public`)
-
-   # Use OpenID Connect provider (must be configured) for requests that begin with `/github`
-   rule.oidc.action = auth
-   rule.oidc.provider = oidc
-   rule.oidc.rule = PathPrefix(`/github`)
-
-   # Allow jane@example.com to `/janes-eyes-only`
-   rule.two.action = allow
-   rule.two.rule = Path(`/janes-eyes-only`)
-   rule.two.whitelist = jane@example.com
-   ```
-
-   Note: It is possible to break your redirect flow with rules, please be careful not to create an `allow` rule that matches your redirect_uri unless you know what you're doing. This limitation is being tracked in in #101 and the behaviour will change in future releases.
 
 ## Concepts
 
@@ -442,19 +389,9 @@ whoami:
 
 See the examples directory for more examples.
 
-#### Rules Based Authentication
+#### Selective Authentication
 
-You can also leverage the `rules` config to selectively apply authentication via traefik-forward-auth. For example if you enabled global authentication by enabling forward authentication for an entire entrypoint, you can still exclude some patterns from requiring authentication:
-
-```ini
-# Allow requests to 'dash.example.com'
-rule.1.action = allow
-rule.1.rule = Host(`dash.example.com`)
-
-# Allow requests to `app.example.com/public`
-rule.two.action = allow
-rule.two.rule = Host(`app.example.com`) && Path(`/public`)
-```
+Attach Traefik's `forwardAuth` middleware only to the routers you want to protect. Public routes or routes using separate auth providers should be defined as separate Traefik routers.
 
 ### Operation Modes
 

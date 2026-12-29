@@ -14,14 +14,6 @@ resources:
 - rbac.yaml
 
 #
-# Configs
-#
-configMapGenerator:
-- name: configs
-  files:
-    - configs/traefik-forward-auth.ini
-
-#
 # Secrets
 #
 secretGenerator:

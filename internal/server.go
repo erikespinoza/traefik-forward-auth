@@ -1,77 +1,49 @@
 package tfa
 
 import (
+	"log/slog"
 	"net/http"
 	"net/url"
 
-	"github.com/sirupsen/logrus"
 	"github.com/thomseddon/traefik-forward-auth/internal/provider"
-	muxhttp "github.com/traefik/traefik/v3/pkg/muxer/http"
 )
 
-// Server contains muxer and handler methods
+// Server handles forward-auth HTTP requests.
 type Server struct {
-	muxer *muxhttp.Muxer
+	defaultHandler http.HandlerFunc
 }
 
-// NewServer creates a new server object and builds muxer
+// NewServer creates a new server object and configures the default handler.
 func NewServer() *Server {
 	s := &Server{}
-	s.buildRoutes()
+	if config.DefaultAction == "allow" {
+		s.defaultHandler = s.AllowHandler()
+	} else {
+		s.defaultHandler = s.AuthHandler(config.DefaultProvider)
+	}
 	return s
 }
 
-func (s *Server) buildRoutes() {
-	parser, err := muxhttp.NewSyntaxParser()
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	// We pass nil for providersPrecedence as we do not prioritize between different providers
-	s.muxer = muxhttp.NewMuxer(parser, nil)
-
-	// Let's build a muxer
-	for name, rule := range config.Rules {
-		matchRule := rule.formattedRule()
-		var err error
-		syntax := rule.Syntax
-		if syntax == "" {
-			syntax = config.DefaultRuleSyntax
-		}
-		if syntax == "" {
-			syntax = "v2"
-		}
-		if rule.Action == "allow" {
-			err = s.muxer.AddRoute(matchRule, syntax, 1, rule.Provider, s.AllowHandler(name))
-		} else {
-			err = s.muxer.AddRoute(matchRule, syntax, 1, rule.Provider, s.AuthHandler(rule.Provider, name))
-		}
-		if err != nil {
-			log.Fatalf("error adding rule %s: %v", name, err)
-		}
-	}
-
-	// Add a default handler
-	if config.DefaultAction == "allow" {
-		s.muxer.SetDefaultHandler(s.AllowHandler("default"))
-	} else {
-		s.muxer.SetDefaultHandler(s.AuthHandler(config.DefaultProvider, "default"))
-	}
-}
-
-// RootHandler Overwrites the request method, host and URL with those from the
-// forwarded request so it's correctly routed by mux
+// RootHandler overwrites the request method, host, and URL with those from the
+// forwarded request headers and dispatches to callback, logout, or default handler.
 func (s *Server) RootHandler(w http.ResponseWriter, r *http.Request) {
-	// Modify request
-	r.Method = r.Header.Get("X-Forwarded-Method")
-	r.Host = r.Header.Get("X-Forwarded-Host")
-
-	// Read URI from header if we're acting as forward auth middleware
-	if _, ok := r.Header["X-Forwarded-Uri"]; ok {
-		r.URL, _ = url.Parse(r.Header.Get("X-Forwarded-Uri"))
+	if method := r.Header.Get("X-Forwarded-Method"); method != "" {
+		r.Method = method
+	}
+	if host := r.Header.Get("X-Forwarded-Host"); host != "" {
+		r.Host = host
 	}
 
-	// Intercept callback and logout paths
+	if _, ok := r.Header["X-Forwarded-Uri"]; ok {
+		parsed, err := url.Parse(r.Header.Get("X-Forwarded-Uri"))
+		if err != nil {
+			log.Warn("Invalid X-Forwarded-Uri header", "error", err)
+			http.Error(w, "Bad request", http.StatusBadRequest)
+			return
+		}
+		r.URL = parsed
+	}
+
 	if r.URL.Path == config.Path {
 		s.AuthCallbackHandler().ServeHTTP(w, r)
 		return
@@ -81,167 +53,138 @@ func (s *Server) RootHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Pass to mux
-	s.muxer.ServeHTTP(w, r)
+	s.defaultHandler.ServeHTTP(w, r)
 }
 
-// AllowHandler Allows requests
-func (s *Server) AllowHandler(rule string) http.HandlerFunc {
+// AllowHandler allows requests unconditionally.
+func (s *Server) AllowHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.logger(r, "Allow", rule, "Allowing request")
-		w.WriteHeader(200)
+		s.logger(r, "Allow", "Allowing request")
+		w.WriteHeader(http.StatusOK)
 	}
 }
 
-// AuthHandler Authenticates requests
-func (s *Server) AuthHandler(providerName, rule string) http.HandlerFunc {
+// AuthHandler authenticates requests using the configured provider.
+func (s *Server) AuthHandler(providerName string) http.HandlerFunc {
 	p, _ := config.GetConfiguredProvider(providerName)
 
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Logging setup
-		logger := s.logger(r, "Auth", rule, "Authenticating request")
+		logger := s.logger(r, "Auth", "Authenticating request")
 
-		// Get auth cookie
 		c, err := r.Cookie(config.CookieName)
 		if err != nil {
 			s.authRedirect(logger, w, r, p)
 			return
 		}
 
-		// Validate cookie
 		email, err := ValidateCookie(r, c)
 		if err != nil {
 			if err.Error() == "Cookie has expired" {
 				logger.Info("Cookie has expired")
 				s.authRedirect(logger, w, r, p)
 			} else {
-				logger.WithField("error", err).Warn("Invalid cookie")
-				http.Error(w, "Not authorized", 401)
+				logger.Warn("Invalid cookie", "error", err)
+				http.Error(w, "Not authorized", http.StatusUnauthorized)
 			}
 			return
 		}
 
-		// Validate user
-		valid := ValidateEmail(email, rule)
-		if !valid {
-			logger.WithField("email", email).Warn("Invalid email")
-			http.Error(w, "Not authorized", 401)
+		if !ValidateEmail(email) {
+			logger.Warn("Invalid email", "email", email)
+			http.Error(w, "Not authorized", http.StatusUnauthorized)
 			return
 		}
 
-		// Valid request
 		logger.Debug("Allowing valid request")
 		w.Header().Set("X-Forwarded-User", email)
-		w.WriteHeader(200)
+		w.WriteHeader(http.StatusOK)
 	}
 }
 
-// AuthCallbackHandler Handles auth callback request
+// AuthCallbackHandler handles OAuth/OIDC callback requests.
 func (s *Server) AuthCallbackHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Logging setup
-		logger := s.logger(r, "AuthCallback", "default", "Handling callback")
+		logger := s.logger(r, "AuthCallback", "Handling callback")
 
-		// Check state
 		state := r.URL.Query().Get("state")
 		if err := ValidateState(state); err != nil {
-			logger.WithFields(logrus.Fields{
-				"error": err,
-			}).Warn("Error validating state")
-			http.Error(w, "Not authorized", 401)
+			logger.Warn("Error validating state", "error", err)
+			http.Error(w, "Not authorized", http.StatusUnauthorized)
 			return
 		}
 
-		// Check for CSRF cookie
 		c, err := FindCSRFCookie(r, state)
 		if err != nil {
 			logger.Info("Missing csrf cookie")
-			http.Error(w, "Not authorized", 401)
+			http.Error(w, "Not authorized", http.StatusUnauthorized)
 			return
 		}
 
-		// Validate CSRF cookie against state
 		valid, providerName, redirect, err := ValidateCSRFCookie(c, state)
 		if !valid {
-			logger.WithFields(logrus.Fields{
-				"error":       err,
-				"csrf_cookie": c,
-			}).Warn("Error validating csrf cookie")
-			http.Error(w, "Not authorized", 401)
+			logger.Warn("Error validating csrf cookie", "error", err)
+			http.Error(w, "Not authorized", http.StatusUnauthorized)
 			return
 		}
 
-		// Get provider
 		p, err := config.GetConfiguredProvider(providerName)
 		if err != nil {
-			logger.WithFields(logrus.Fields{
-				"error":       err,
-				"csrf_cookie": c,
-				"provider":    providerName,
-			}).Warn("Invalid provider in csrf cookie")
-			http.Error(w, "Not authorized", 401)
+			logger.Warn("Invalid provider in csrf cookie", "error", err, "provider", providerName)
+			http.Error(w, "Not authorized", http.StatusUnauthorized)
 			return
 		}
 
-		// Clear CSRF cookie
 		http.SetCookie(w, ClearCSRFCookie(r, c))
 
-		// Exchange code for token
 		token, err := p.ExchangeCode(redirectUri(r), r.URL.Query().Get("code"))
 		if err != nil {
-			logger.WithField("error", err).Error("Code exchange failed with provider")
-			http.Error(w, "Service unavailable", 503)
+			logger.Error("Code exchange failed with provider", "error", err)
+			http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
 			return
 		}
 
-		// Get user
 		user, err := p.GetUser(token)
 		if err != nil {
-			logger.WithField("error", err).Error("Error getting user")
-			http.Error(w, "Service unavailable", 503)
+			logger.Error("Error getting user", "error", err)
+			http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
 			return
 		}
 
-		// Generate cookie
 		http.SetCookie(w, MakeCookie(r, user.Email))
-		logger.WithFields(logrus.Fields{
-			"provider": providerName,
-			"redirect": redirect,
-			"user":     user.Email,
-		}).Info("Successfully generated auth cookie, redirecting user.")
+		logger.Info("Successfully generated auth cookie, redirecting user.",
+			"provider", providerName,
+			"redirect", redirect,
+			"user", user.Email,
+		)
 
-		// Redirect
 		http.Redirect(w, r, redirect, http.StatusTemporaryRedirect)
 	}
 }
 
-// LogoutHandler logs a user out
+// LogoutHandler logs a user out.
 func (s *Server) LogoutHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Clear cookie
 		http.SetCookie(w, ClearCookie(r))
 
-		logger := s.logger(r, "Logout", "default", "Handling logout")
+		logger := s.logger(r, "Logout", "Handling logout")
 		logger.Info("Logged out user")
 
 		if config.LogoutRedirect != "" {
 			http.Redirect(w, r, config.LogoutRedirect, http.StatusTemporaryRedirect)
 		} else {
-			http.Error(w, "You have been logged out", 401)
+			http.Error(w, "You have been logged out", http.StatusUnauthorized)
 		}
 	}
 }
 
-func (s *Server) authRedirect(logger *logrus.Entry, w http.ResponseWriter, r *http.Request, p provider.Provider) {
-	// Error indicates no cookie, generate nonce
+func (s *Server) authRedirect(logger *slog.Logger, w http.ResponseWriter, r *http.Request, p provider.Provider) {
 	err, nonce := Nonce()
 	if err != nil {
-		logger.WithField("error", err).Error("Error generating nonce")
-		http.Error(w, "Service unavailable", 503)
+		logger.Error("Error generating nonce", "error", err)
+		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
 		return
 	}
 
-	// Set the CSRF cookie
 	csrf := MakeCSRFCookie(r, nonce)
 	http.SetCookie(w, csrf)
 
@@ -251,32 +194,22 @@ func (s *Server) authRedirect(logger *logrus.Entry, w http.ResponseWriter, r *ht
 			"\"insecure-cookie\" config option to permit cookies via http.")
 	}
 
-	// Forward them on
 	loginURL := p.GetLoginURL(redirectUri(r), MakeState(r, p, nonce))
 	http.Redirect(w, r, loginURL, http.StatusTemporaryRedirect)
 
-	logger.WithFields(logrus.Fields{
-		"csrf_cookie": csrf,
-		"login_url":   loginURL,
-	}).Debug("Set CSRF cookie and redirected to provider login url")
+	logger.Debug("Set CSRF cookie and redirected to provider login url", "login_url", loginURL)
 }
 
-func (s *Server) logger(r *http.Request, handler, rule, msg string) *logrus.Entry {
-	// Create logger
-	logger := log.WithFields(logrus.Fields{
-		"handler":   handler,
-		"rule":      rule,
-		"method":    r.Header.Get("X-Forwarded-Method"),
-		"proto":     r.Header.Get("X-Forwarded-Proto"),
-		"host":      r.Header.Get("X-Forwarded-Host"),
-		"uri":       r.Header.Get("X-Forwarded-Uri"),
-		"source_ip": r.Header.Get("X-Forwarded-For"),
-	})
+func (s *Server) logger(r *http.Request, handler, msg string) *slog.Logger {
+	logger := log.With(
+		"handler", handler,
+		"method", r.Header.Get("X-Forwarded-Method"),
+		"proto", r.Header.Get("X-Forwarded-Proto"),
+		"host", r.Header.Get("X-Forwarded-Host"),
+		"uri", r.Header.Get("X-Forwarded-Uri"),
+		"source_ip", r.Header.Get("X-Forwarded-For"),
+	)
 
-	// Log request
-	logger.WithFields(logrus.Fields{
-		"cookies": r.Cookies(),
-	}).Debug(msg)
-
+	logger.Debug(msg)
 	return logger
 }

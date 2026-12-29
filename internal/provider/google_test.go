@@ -1,6 +1,8 @@
 package provider
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 
@@ -145,4 +147,25 @@ func TestGoogleGetUser(t *testing.T) {
 	assert.Nil(err)
 
 	assert.Equal("example@example.com", user.Email)
+}
+
+func TestGoogleNon2xxStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	serverURL, _ := url.Parse(server.URL)
+
+	p := Google{
+		ClientID:     "idtest",
+		ClientSecret: "sectest",
+		TokenURL:     &url.URL{Scheme: serverURL.Scheme, Host: serverURL.Host, Path: "/token"},
+		UserURL:      &url.URL{Scheme: serverURL.Scheme, Host: serverURL.Host, Path: "/userinfo"},
+	}
+
+	_, err := p.ExchangeCode("http://example.com/_oauth", "code")
+	assert.ErrorContains(t, err, "status 401")
+
+	_, err = p.GetUser("token")
+	assert.ErrorContains(t, err, "status 401")
 }

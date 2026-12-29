@@ -3,11 +3,12 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"time"
 
 	internal "github.com/thomseddon/traefik-forward-auth/internal"
 )
 
-// Main
 func main() {
 	// Parse options
 	config := internal.NewGlobalConfig()
@@ -22,10 +23,23 @@ func main() {
 	server := internal.NewServer()
 
 	// Attach router to default server
-	http.HandleFunc("/", server.RootHandler)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", server.RootHandler)
+
+	srv := &http.Server{
+		Addr:              fmt.Sprintf(":%d", config.Port),
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 
 	// Start
-	log.WithField("config", config).Debug("Starting with config")
-	log.Infof("Listening on :%d", config.Port)
-	log.Info(http.ListenAndServe(fmt.Sprintf(":%d", config.Port), nil))
+	log.Debug("Starting with config", "config", config)
+	log.Info(fmt.Sprintf("Listening on :%d", config.Port))
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Error("Server failed", "error", err)
+		os.Exit(1)
+	}
 }

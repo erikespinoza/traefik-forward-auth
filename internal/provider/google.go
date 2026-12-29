@@ -4,16 +4,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"time"
 )
+
+var googleHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 // Google provider
 type Google struct {
-	ClientID     string `long:"client-id" env:"CLIENT_ID" description:"Client ID"`
-	ClientSecret string `long:"client-secret" env:"CLIENT_SECRET" description:"Client Secret" json:"-"`
+	ClientID     string
+	ClientSecret string `json:"-"`
 	Scope        string
-	Prompt       string `long:"prompt" env:"PROMPT" default:"select_account" description:"Space separated list of OpenID prompt options"`
+	Prompt       string
 
 	LoginURL *url.URL
 	TokenURL *url.URL
@@ -80,14 +84,18 @@ func (g *Google) ExchangeCode(redirectURI, code string) (string, error) {
 	form.Set("redirect_uri", redirectURI)
 	form.Set("code", code)
 
-	res, err := http.PostForm(g.TokenURL.String(), form)
+	res, err := googleHTTPClient.PostForm(g.TokenURL.String(), form)
 	if err != nil {
 		return "", err
 	}
+	defer res.Body.Close()
+
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return "", fmt.Errorf("token endpoint returned status %d", res.StatusCode)
+	}
 
 	var token token
-	defer res.Body.Close()
-	err = json.NewDecoder(res.Body).Decode(&token)
+	err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&token)
 
 	return token.Token, err
 }
@@ -96,20 +104,23 @@ func (g *Google) ExchangeCode(redirectURI, code string) (string, error) {
 func (g *Google) GetUser(token string) (User, error) {
 	var user User
 
-	client := &http.Client{}
 	req, err := http.NewRequest("GET", g.UserURL.String(), nil)
 	if err != nil {
 		return user, err
 	}
 
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", token))
-	res, err := client.Do(req)
+	res, err := googleHTTPClient.Do(req)
 	if err != nil {
 		return user, err
 	}
-
 	defer res.Body.Close()
-	err = json.NewDecoder(res.Body).Decode(&user)
+
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return user, fmt.Errorf("userinfo endpoint returned status %d", res.StatusCode)
+	}
+
+	err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&user)
 
 	return user, err
 }

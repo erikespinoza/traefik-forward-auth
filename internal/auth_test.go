@@ -12,10 +12,6 @@ import (
 	"github.com/thomseddon/traefik-forward-auth/internal/provider"
 )
 
-/**
- * Tests
- */
-
 func TestAuthValidateCookie(t *testing.T) {
 	assert := assert.New(t)
 	config, _ = NewConfig([]string{})
@@ -66,132 +62,39 @@ func TestAuthValidateEmail(t *testing.T) {
 	assert := assert.New(t)
 	config, _ = NewConfig([]string{})
 
-	// Should allow any with no whitelist/domain is specified
-	v := ValidateEmail("test@test.com", "default")
-	assert.True(v, "should allow any domain if email domain is not defined")
-	v = ValidateEmail("one@two.com", "default")
-	assert.True(v, "should allow any domain if email domain is not defined")
+	// Should allow any with no whitelist/domain specified
+	assert.True(ValidateEmail("test@test.com"), "should allow any domain if email domain is not defined")
+	assert.True(ValidateEmail("one@two.com"), "should allow any domain if email domain is not defined")
 
 	// Should allow matching domain
 	config.Domains = []string{"test.com"}
-	v = ValidateEmail("one@two.com", "default")
-	assert.False(v, "should not allow user from another domain")
-	v = ValidateEmail("test@test.com", "default")
-	assert.True(v, "should allow user from allowed domain")
+	assert.False(ValidateEmail("one@two.com"), "should not allow user from another domain")
+	assert.True(ValidateEmail("test@test.com"), "should allow user from allowed domain")
+
+	// Should reject malformed multi-@ email addresses
+	assert.False(ValidateEmail("user@test.com@evil.com"), "should reject email with multiple @ signs")
 
 	// Should allow matching whitelisted email address
 	config.Domains = []string{}
 	config.Whitelist = []string{"test@test.com"}
-	v = ValidateEmail("one@two.com", "default")
-	assert.False(v, "should not allow user not in whitelist")
-	v = ValidateEmail("test@test.com", "default")
-	assert.True(v, "should allow user in whitelist")
+	assert.False(ValidateEmail("one@two.com"), "should not allow user not in whitelist")
+	assert.True(ValidateEmail("test@test.com"), "should allow user in whitelist")
 
-	// Should allow only matching email address when
-	// MatchWhitelistOrDomain is disabled
+	// Should allow only matching email address when MatchWhitelistOrDomain is disabled
 	config.Domains = []string{"example.com"}
 	config.Whitelist = []string{"test@test.com"}
 	config.MatchWhitelistOrDomain = false
-	v = ValidateEmail("one@two.com", "default")
-	assert.False(v, "should not allow user not in either")
-	v = ValidateEmail("test@example.com", "default")
-	assert.False(v, "should not allow user from allowed domain")
-	v = ValidateEmail("test@test.com", "default")
-	assert.True(v, "should allow user in whitelist")
+	assert.False(ValidateEmail("one@two.com"), "should not allow user not in either")
+	assert.False(ValidateEmail("test@example.com"), "should not allow user from allowed domain")
+	assert.True(ValidateEmail("test@test.com"), "should allow user in whitelist")
 
-	// Should allow either matching domain or email address when
-	// MatchWhitelistOrDomain is enabled
+	// Should allow either matching domain or email address when MatchWhitelistOrDomain is enabled
 	config.Domains = []string{"example.com"}
 	config.Whitelist = []string{"test@test.com"}
 	config.MatchWhitelistOrDomain = true
-	v = ValidateEmail("one@two.com", "default")
-	assert.False(v, "should not allow user not in either")
-	v = ValidateEmail("test@example.com", "default")
-	assert.True(v, "should allow user from allowed domain")
-	v = ValidateEmail("test@test.com", "default")
-	assert.True(v, "should allow user in whitelist")
-
-	// Rule testing
-
-	// Should use global whitelist/domain when not specified on rule
-	config.Domains = []string{"example.com"}
-	config.Whitelist = []string{"test@test.com"}
-	config.Rules = map[string]*Rule{"test": NewRule()}
-	config.MatchWhitelistOrDomain = true
-	v = ValidateEmail("one@two.com", "test")
-	assert.False(v, "should not allow user not in either")
-	v = ValidateEmail("test@example.com", "test")
-	assert.True(v, "should allow user from allowed global domain")
-	v = ValidateEmail("test@test.com", "test")
-	assert.True(v, "should allow user in global whitelist")
-
-	// Should allow matching domain in rule
-	config.Domains = []string{"testglobal.com"}
-	config.Whitelist = []string{}
-	rule := NewRule()
-	config.Rules = map[string]*Rule{"test": rule}
-	rule.Domains = []string{"testrule.com"}
-	config.MatchWhitelistOrDomain = false
-	v = ValidateEmail("one@two.com", "test")
-	assert.False(v, "should not allow user from another domain")
-	v = ValidateEmail("one@testglobal.com", "test")
-	assert.False(v, "should not allow user from global domain")
-	v = ValidateEmail("test@testrule.com", "test")
-	assert.True(v, "should allow user from allowed domain")
-
-	// Should allow matching whitelist in rule
-	config.Domains = []string{}
-	config.Whitelist = []string{"test@testglobal.com"}
-	rule = NewRule()
-	config.Rules = map[string]*Rule{"test": rule}
-	rule.Whitelist = []string{"test@testrule.com"}
-	config.MatchWhitelistOrDomain = false
-	v = ValidateEmail("one@two.com", "test")
-	assert.False(v, "should not allow user from another domain")
-	v = ValidateEmail("test@testglobal.com", "test")
-	assert.False(v, "should not allow user from global domain")
-	v = ValidateEmail("test@testrule.com", "test")
-	assert.True(v, "should allow user from allowed domain")
-
-	// Should allow only matching email address when
-	// MatchWhitelistOrDomain is disabled
-	config.Domains = []string{"exampleglobal.com"}
-	config.Whitelist = []string{"test@testglobal.com"}
-	rule = NewRule()
-	config.Rules = map[string]*Rule{"test": rule}
-	rule.Domains = []string{"examplerule.com"}
-	rule.Whitelist = []string{"test@testrule.com"}
-	config.MatchWhitelistOrDomain = false
-	v = ValidateEmail("one@two.com", "test")
-	assert.False(v, "should not allow user not in either")
-	v = ValidateEmail("test@testglobal.com", "test")
-	assert.False(v, "should not allow user in global whitelist")
-	v = ValidateEmail("test@exampleglobal.com", "test")
-	assert.False(v, "should not allow user from global domain")
-	v = ValidateEmail("test@examplerule.com", "test")
-	assert.False(v, "should not allow user from allowed domain")
-	v = ValidateEmail("test@testrule.com", "test")
-	assert.True(v, "should allow user in whitelist")
-
-	// Should allow either matching domain or email address when
-	// MatchWhitelistOrDomain is enabled
-	config.Domains = []string{"exampleglobal.com"}
-	config.Whitelist = []string{"test@testglobal.com"}
-	rule = NewRule()
-	config.Rules = map[string]*Rule{"test": rule}
-	rule.Domains = []string{"examplerule.com"}
-	rule.Whitelist = []string{"test@testrule.com"}
-	config.MatchWhitelistOrDomain = true
-	v = ValidateEmail("one@two.com", "test")
-	assert.False(v, "should not allow user not in either")
-	v = ValidateEmail("test@testglobal.com", "test")
-	assert.False(v, "should not allow user in global whitelist")
-	v = ValidateEmail("test@exampleglobal.com", "test")
-	assert.False(v, "should not allow user from global domain")
-	v = ValidateEmail("test@examplerule.com", "test")
-	assert.True(v, "should allow user from allowed domain")
-	v = ValidateEmail("test@testrule.com", "test")
-	assert.True(v, "should allow user in whitelist")
+	assert.False(ValidateEmail("one@two.com"), "should not allow user not in either")
+	assert.True(ValidateEmail("test@example.com"), "should allow user from allowed domain")
+	assert.True(ValidateEmail("test@test.com"), "should allow user in whitelist")
 }
 
 func TestRedirectUri(t *testing.T) {
@@ -200,9 +103,7 @@ func TestRedirectUri(t *testing.T) {
 	r := httptest.NewRequest("GET", "http://app.example.com/hello", nil)
 	r.Header.Add("X-Forwarded-Proto", "http")
 
-	//
 	// No Auth Host
-	//
 	config, _ = NewConfig([]string{})
 
 	uri, err := url.Parse(redirectUri(r))
@@ -211,10 +112,7 @@ func TestRedirectUri(t *testing.T) {
 	assert.Equal("app.example.com", uri.Host)
 	assert.Equal("/_oauth", uri.Path)
 
-	//
 	// With Auth URL but no matching cookie domain
-	// - will not use auth host
-	//
 	config.AuthHost = "auth.example.com"
 
 	uri, err = url.Parse(redirectUri(r))
@@ -223,30 +121,20 @@ func TestRedirectUri(t *testing.T) {
 	assert.Equal("app.example.com", uri.Host)
 	assert.Equal("/_oauth", uri.Path)
 
-	//
 	// With correct Auth URL + cookie domain
-	//
 	config.AuthHost = "auth.example.com"
 	config.CookieDomains = []CookieDomain{*NewCookieDomain("example.com")}
 
-	// Check url
 	uri, err = url.Parse(redirectUri(r))
 	assert.Nil(err)
 	assert.Equal("http", uri.Scheme)
 	assert.Equal("auth.example.com", uri.Host)
 	assert.Equal("/_oauth", uri.Path)
 
-	//
 	// With Auth URL + cookie domain, but from different domain
-	// - will not use auth host
-	//
 	r = httptest.NewRequest("GET", "https://another.com/hello", nil)
 	r.Header.Add("X-Forwarded-Proto", "https")
 
-	config.AuthHost = "auth.example.com"
-	config.CookieDomains = []CookieDomain{*NewCookieDomain("example.com")}
-
-	// Check url
 	uri, err = url.Parse(redirectUri(r))
 	assert.Nil(err)
 	assert.Equal("https", uri.Scheme)
@@ -268,7 +156,9 @@ func TestAuthMakeCookie(t *testing.T) {
 	assert.Nil(err, "should generate valid cookie")
 	assert.Equal("/", c.Path)
 	assert.Equal("app.example.com", c.Domain)
+	assert.True(c.HttpOnly)
 	assert.True(c.Secure)
+	assert.Equal(http.SameSiteLaxMode, c.SameSite)
 
 	expires := time.Now().Local().Add(config.Lifetime)
 	assert.WithinDuration(expires, c.Expires, 10*time.Second)
@@ -278,6 +168,7 @@ func TestAuthMakeCookie(t *testing.T) {
 	c = MakeCookie(r, "test@example.com")
 	assert.Equal("testname", c.Name)
 	assert.False(c.Secure)
+	assert.Equal(http.SameSiteLaxMode, c.SameSite)
 }
 
 func TestAuthMakeCSRFCookie(t *testing.T) {
@@ -290,6 +181,7 @@ func TestAuthMakeCSRFCookie(t *testing.T) {
 	c := MakeCSRFCookie(r, "12345678901234567890123456789012")
 	assert.Equal("_forward_auth_csrf_123456", c.Name)
 	assert.Equal("app.example.com", c.Domain)
+	assert.Equal(http.SameSiteLaxMode, c.SameSite)
 
 	// With cookie domain but no auth url
 	config.CookieDomains = []CookieDomain{*NewCookieDomain("example.com")}
@@ -312,34 +204,39 @@ func TestAuthClearCSRFCookie(t *testing.T) {
 
 	c := ClearCSRFCookie(r, &http.Cookie{Name: "someCsrfCookie"})
 	assert.Equal("someCsrfCookie", c.Name)
-	if c.Value != "" {
-		t.Error("ClearCSRFCookie should create cookie with empty value")
-	}
+	assert.Equal("", c.Value)
+	assert.Equal(http.SameSiteLaxMode, c.SameSite)
 }
 
 func TestAuthValidateCSRFCookie(t *testing.T) {
 	assert := assert.New(t)
 	config, _ = NewConfig([]string{})
 	c := &http.Cookie{}
-	state := ""
 
 	// Should require 32 char string
-	state = ""
 	c.Value = ""
-	valid, _, _, err := ValidateCSRFCookie(c, state)
+	valid, _, _, err := ValidateCSRFCookie(c, "")
 	assert.False(valid)
 	if assert.Error(err) {
 		assert.Equal("Invalid CSRF cookie value", err.Error())
 	}
 	c.Value = "123456789012345678901234567890123"
-	valid, _, _, err = ValidateCSRFCookie(c, state)
+	valid, _, _, err = ValidateCSRFCookie(c, "")
 	assert.False(valid)
 	if assert.Error(err) {
 		assert.Equal("Invalid CSRF cookie value", err.Error())
 	}
 
+	// Should reject short state
+	c.Value = "12345678901234567890123456789012"
+	valid, _, _, err = ValidateCSRFCookie(c, "short")
+	assert.False(valid)
+	if assert.Error(err) {
+		assert.Equal("Invalid CSRF state value", err.Error())
+	}
+
 	// Should require provider
-	state = "12345678901234567890123456789012:99"
+	state := "12345678901234567890123456789012:99"
 	c.Value = "12345678901234567890123456789012"
 	valid, _, _, err = ValidateCSRFCookie(c, state)
 	assert.False(valid)
@@ -350,25 +247,22 @@ func TestAuthValidateCSRFCookie(t *testing.T) {
 	// Should allow valid state
 	state = "12345678901234567890123456789012:p99:url123"
 	c.Value = "12345678901234567890123456789012"
-	valid, provider, redirect, err := ValidateCSRFCookie(c, state)
+	valid, providerName, redirect, err := ValidateCSRFCookie(c, state)
 	assert.True(valid, "valid request should return valid")
 	assert.Nil(err, "valid request should not return an error")
-	assert.Equal("p99", provider, "valid request should return correct provider")
+	assert.Equal("p99", providerName, "valid request should return correct provider")
 	assert.Equal("url123", redirect, "valid request should return correct redirect")
 }
 
 func TestValidateState(t *testing.T) {
 	assert := assert.New(t)
 
-	// Should require valid state
-	state := "12345678901234567890123456789012:"
-	err := ValidateState(state)
+	err := ValidateState("12345678901234567890123456789012:")
 	if assert.Error(err) {
 		assert.Equal("Invalid CSRF state value", err.Error())
 	}
-	// Should pass this state
-	state = "12345678901234567890123456789012:p99:url123"
-	err = ValidateState(state)
+
+	err = ValidateState("12345678901234567890123456789012:p99:url123")
 	assert.Nil(err, "valid request should not return an error")
 }
 
@@ -378,20 +272,14 @@ func TestMakeState(t *testing.T) {
 	r := httptest.NewRequest("GET", "http://example.com/hello", nil)
 	r.Header.Add("X-Forwarded-Proto", "http")
 
-	// Test with google
 	p := provider.Google{}
-	state := MakeState(r, &p, "nonce")
-	assert.Equal("nonce:google:http://example.com/hello", state)
+	assert.Equal("nonce:google:http://example.com/hello", MakeState(r, &p, "nonce"))
 
-	// Test with OIDC
 	p2 := provider.OIDC{}
-	state = MakeState(r, &p2, "nonce")
-	assert.Equal("nonce:oidc:http://example.com/hello", state)
+	assert.Equal("nonce:oidc:http://example.com/hello", MakeState(r, &p2, "nonce"))
 
-	// Test with Generic OAuth
 	p3 := provider.GenericOAuth{}
-	state = MakeState(r, &p3, "nonce")
-	assert.Equal("nonce:generic-oauth:http://example.com/hello", state)
+	assert.Equal("nonce:generic-oauth:http://example.com/hello", MakeState(r, &p3, "nonce"))
 }
 
 func TestAuthNonce(t *testing.T) {
@@ -411,44 +299,10 @@ func TestAuthCookieDomainMatch(t *testing.T) {
 	assert := assert.New(t)
 	cd := NewCookieDomain("example.com")
 
-	// Exact should match
 	assert.True(cd.Match("example.com"), "exact domain should match")
-
-	// Subdomain should match
 	assert.True(cd.Match("test.example.com"), "subdomain should match")
 	assert.True(cd.Match("twolevels.test.example.com"), "subdomain should match")
 	assert.True(cd.Match("many.many.levels.test.example.com"), "subdomain should match")
-
-	// Derived domain should not match
 	assert.False(cd.Match("testexample.com"), "derived domain should not match")
-
-	// Other domain should not match
 	assert.False(cd.Match("test.com"), "other domain should not match")
-}
-
-func TestAuthCookieDomains(t *testing.T) {
-	assert := assert.New(t)
-	cds := CookieDomains{}
-
-	err := cds.UnmarshalFlag("one.com,two.org")
-	assert.Nil(err)
-	expected := CookieDomains{
-		CookieDomain{
-			Domain:       "one.com",
-			DomainLen:    7,
-			SubDomain:    ".one.com",
-			SubDomainLen: 8,
-		},
-		CookieDomain{
-			Domain:       "two.org",
-			DomainLen:    7,
-			SubDomain:    ".two.org",
-			SubDomainLen: 8,
-		},
-	}
-	assert.Equal(expected, cds)
-
-	marshal, err := cds.MarshalFlag()
-	assert.Nil(err)
-	assert.Equal("one.com,two.org", marshal)
 }

@@ -5,20 +5,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"time"
 
 	"golang.org/x/oauth2"
 )
 
+var genericOAuthHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
 // GenericOAuth provider
 type GenericOAuth struct {
-	AuthURL      string   `long:"auth-url" env:"AUTH_URL" description:"Auth/Login URL"`
-	TokenURL     string   `long:"token-url" env:"TOKEN_URL" description:"Token URL"`
-	UserURL      string   `long:"user-url" env:"USER_URL" description:"URL used to retrieve user info"`
-	ClientID     string   `long:"client-id" env:"CLIENT_ID" description:"Client ID"`
-	ClientSecret string   `long:"client-secret" env:"CLIENT_SECRET" description:"Client Secret" json:"-"`
-	Scopes       []string `long:"scope" env:"SCOPE" env-delim:"," default:"profile" default:"email" description:"Scopes"`
-	TokenStyle   string   `long:"token-style" env:"TOKEN_STYLE" default:"header" choice:"header" choice:"query" description:"How token is presented when querying the User URL"`
+	AuthURL      string
+	TokenURL     string
+	UserURL      string
+	ClientID     string
+	ClientSecret string `json:"-"`
+	Scopes       []string
+	TokenStyle   string
 
 	OAuthProvider
 }
@@ -46,7 +50,7 @@ func (o *GenericOAuth) Setup() error {
 		Scopes: o.Scopes,
 	}
 
-	o.ctx = context.Background()
+	o.ctx = context.WithValue(context.Background(), oauth2.HTTPClient, genericOAuthHTTPClient)
 
 	return nil
 }
@@ -83,14 +87,17 @@ func (o *GenericOAuth) GetUser(token string) (User, error) {
 		req.URL.RawQuery = q.Encode()
 	}
 
-	client := &http.Client{}
-	res, err := client.Do(req)
+	res, err := genericOAuthHTTPClient.Do(req)
 	if err != nil {
 		return user, err
 	}
-
 	defer res.Body.Close()
-	err = json.NewDecoder(res.Body).Decode(&user)
+
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return user, fmt.Errorf("userinfo endpoint returned status %d", res.StatusCode)
+	}
+
+	err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&user)
 
 	return user, err
 }

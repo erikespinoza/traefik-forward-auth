@@ -7,14 +7,6 @@ resources:
 - ingress.yaml # Only needed for auth-host mode
 
 #
-# Configs
-#
-configMapGenerator:
-- name: configs
-  files:
-    - traefik-forward-auth.ini
-
-#
 # Secrets
 #
 secretGenerator:

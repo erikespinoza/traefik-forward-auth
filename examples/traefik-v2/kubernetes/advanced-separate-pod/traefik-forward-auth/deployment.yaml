@@ -28,8 +28,6 @@ spec:
         - containerPort: 4181
           protocol: TCP
         env:
-        - name: CONFIG
-          value: "/config"
         - name: DOMAIN
           value: "example.com"
         # INSECURE_COOKIE is required if not using a https entrypoint
@@ -57,15 +55,8 @@ spec:
             secretKeyRef:
               name: traefik-forward-auth-secrets
               key: secret
-        volumeMounts:
-        - name: configs
-          mountPath: /config
-          subPath: traefik-forward-auth.ini
 
       volumes:
-      - name: configs
-        configMap:
-          name: configs
       - name: traefik-forward-auth-secrets
         secret:
           secretName: traefik-forward-auth-secrets

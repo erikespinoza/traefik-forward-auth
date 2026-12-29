@@ -3,16 +3,20 @@ package provider
 import (
 	"context"
 	"errors"
+	"net/http"
+	"time"
 
-	"github.com/coreos/go-oidc"
+	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 )
 
+var oidcHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
 // OIDC provider
 type OIDC struct {
-	IssuerURL    string `long:"issuer-url" env:"ISSUER_URL" description:"Issuer URL"`
-	ClientID     string `long:"client-id" env:"CLIENT_ID" description:"Client ID"`
-	ClientSecret string `long:"client-secret" env:"CLIENT_SECRET" description:"Client Secret" json:"-"`
+	IssuerURL    string
+	ClientID     string
+	ClientSecret string `json:"-"`
 
 	OAuthProvider
 
@@ -33,7 +37,7 @@ func (o *OIDC) Setup() error {
 	}
 
 	var err error
-	o.ctx = context.Background()
+	o.ctx = context.WithValue(context.Background(), oauth2.HTTPClient, oidcHTTPClient)
 
 	// Try to initiate provider
 	o.provider, err = oidc.NewProvider(o.ctx, o.IssuerURL)

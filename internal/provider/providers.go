@@ -2,16 +2,15 @@ package provider
 
 import (
 	"context"
-	// "net/url"
 
 	"golang.org/x/oauth2"
 )
 
 // Providers contains all the implemented providers
 type Providers struct {
-	Google       Google       `group:"Google Provider" namespace:"google" env-namespace:"GOOGLE"`
-	OIDC         OIDC         `group:"OIDC Provider" namespace:"oidc" env-namespace:"OIDC"`
-	GenericOAuth GenericOAuth `group:"Generic OAuth2 Provider" namespace:"generic-oauth" env-namespace:"GENERIC_OAUTH"`
+	Google       Google
+	OIDC         OIDC
+	GenericOAuth GenericOAuth
 }
 
 // Provider is used to authenticate users
@@ -34,7 +33,7 @@ type User struct {
 
 // OAuthProvider is a provider using the oauth2 library
 type OAuthProvider struct {
-	Resource string `long:"resource" env:"RESOURCE" description:"Optional resource indicator"`
+	Resource string
 
 	Config *oauth2.Config
 	ctx    context.Context

@@ -1,64 +1,51 @@
 package tfa
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
-	"io"
-	"io/ioutil"
+	"net/url"
 	"os"
-	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/thomseddon/go-flags"
 	"github.com/thomseddon/traefik-forward-auth/internal/provider"
 )
 
 var config *Config
 
-// Config holds the runtime application config
+// Config holds the runtime application config.
 type Config struct {
-	LogLevel  string `long:"log-level" env:"LOG_LEVEL" default:"warn" choice:"trace" choice:"debug" choice:"info" choice:"warn" choice:"error" choice:"fatal" choice:"panic" description:"Log level"`
-	LogFormat string `long:"log-format"  env:"LOG_FORMAT" default:"text" choice:"text" choice:"json" choice:"pretty" description:"Log format"`
+	LogLevel  string
+	LogFormat string
 
-	AuthHost               string               `long:"auth-host" env:"AUTH_HOST" description:"Single host to use when returning from 3rd party auth"`
-	Config                 func(s string) error `long:"config" env:"CONFIG" description:"Path to config file" json:"-"`
-	CookieDomains          []CookieDomain       `long:"cookie-domain" env:"COOKIE_DOMAIN" env-delim:"," description:"Domain to set auth cookie on, can be set multiple times"`
-	InsecureCookie         bool                 `long:"insecure-cookie" env:"INSECURE_COOKIE" description:"Use insecure cookies"`
-	CookieName             string               `long:"cookie-name" env:"COOKIE_NAME" default:"_forward_auth" description:"Cookie Name"`
-	CSRFCookieName         string               `long:"csrf-cookie-name" env:"CSRF_COOKIE_NAME" default:"_forward_auth_csrf" description:"CSRF Cookie Name"`
-	DefaultAction          string               `long:"default-action" env:"DEFAULT_ACTION" default:"auth" choice:"auth" choice:"allow" description:"Default action"`
-	DefaultProvider        string               `long:"default-provider" env:"DEFAULT_PROVIDER" default:"google" choice:"google" choice:"oidc" choice:"generic-oauth" description:"Default provider"`
-	DefaultRuleSyntax      string               `long:"default-rule-syntax" env:"DEFAULT_RULE_SYNTAX" default:"v2" choice:"v2" choice:"v3" description:"Default rule syntax"`
-	Domains                CommaSeparatedList   `long:"domain" env:"DOMAIN" env-delim:"," description:"Only allow given email domains, can be set multiple times"`
-	LifetimeString         int                  `long:"lifetime" env:"LIFETIME" default:"43200" description:"Lifetime in seconds"`
-	LogoutRedirect         string               `long:"logout-redirect" env:"LOGOUT_REDIRECT" description:"URL to redirect to following logout"`
-	MatchWhitelistOrDomain bool                 `long:"match-whitelist-or-domain" env:"MATCH_WHITELIST_OR_DOMAIN" description:"Allow users that match *either* whitelist or domain (enabled by default in v3)"`
-	Path                   string               `long:"url-path" env:"URL_PATH" default:"/_oauth" description:"Callback URL Path"`
-	SecretString           string               `long:"secret" env:"SECRET" description:"Secret used for signing (required)" json:"-"`
-	Whitelist              CommaSeparatedList   `long:"whitelist" env:"WHITELIST" env-delim:"," description:"Only allow given email addresses, can be set multiple times"`
-	Port                   int                  `long:"port" env:"PORT" default:"4181" description:"Port to listen on"`
+	AuthHost               string
+	CookieDomains          []CookieDomain
+	InsecureCookie         bool
+	CookieName             string
+	CSRFCookieName         string
+	DefaultAction          string
+	DefaultProvider        string
+	Domains                CommaSeparatedList
+	LifetimeString         int
+	LogoutRedirect         string
+	MatchWhitelistOrDomain bool
+	Path                   string
+	SecretString           string `json:"-"`
+	Whitelist              CommaSeparatedList
+	Port                   int
 
-	Providers provider.Providers `group:"providers" namespace:"providers" env-namespace:"PROVIDERS"`
-	Rules     map[string]*Rule   `long:"rule.<name>.<param>" description:"Rule definitions, param can be: \"action\", \"rule\" or \"provider\""`
+	Providers provider.Providers
 
 	// Filled during transformations
 	Secret   []byte `json:"-"`
 	Lifetime time.Duration
-
-	// Legacy
-	CookieDomainsLegacy CookieDomains `long:"cookie-domains" env:"COOKIE_DOMAINS" description:"DEPRECATED - Use \"cookie-domain\""`
-	CookieSecretLegacy  string        `long:"cookie-secret" env:"COOKIE_SECRET" description:"DEPRECATED - Use \"secret\""  json:"-"`
-	CookieSecureLegacy  string        `long:"cookie-secure" env:"COOKIE_SECURE" description:"DEPRECATED - Use \"insecure-cookie\""`
-	ClientIdLegacy      string        `long:"client-id" env:"CLIENT_ID" description:"DEPRECATED - Use \"providers.google.client-id\""`
-	ClientSecretLegacy  string        `long:"client-secret" env:"CLIENT_SECRET" description:"DEPRECATED - Use \"providers.google.client-id\""  json:"-"`
-	PromptLegacy        string        `long:"prompt" env:"PROMPT" description:"DEPRECATED - Use \"providers.google.prompt\""`
 }
 
-// NewGlobalConfig creates a new global config, parsed from command arguments
+// NewGlobalConfig creates a new global config, parsed from command arguments and environment.
 func NewGlobalConfig() *Config {
 	var err error
 	config, err = NewConfig(os.Args[1:])
@@ -70,61 +57,104 @@ func NewGlobalConfig() *Config {
 	return config
 }
 
-// TODO: move config parsing into new func "NewParsedConfig"
-
-// NewConfig parses and validates provided configuration into a config object
+// NewConfig parses provided configuration into a Config object.
+// Environment variables provide defaults; CLI flags override them.
 func NewConfig(args []string) (*Config, error) {
-	c := &Config{
-		Rules: map[string]*Rule{},
-	}
+	c := &Config{}
 
-	err := c.parseFlags(args)
+	fs := flag.NewFlagSet("traefik-forward-auth", flag.ContinueOnError)
+
+	fs.StringVar(&c.LogLevel, "log-level", envString("LOG_LEVEL", "warn"), "Log level (trace, debug, info, warn, error, fatal, panic)")
+	fs.StringVar(&c.LogFormat, "log-format", envString("LOG_FORMAT", "text"), "Log format (text, json, pretty)")
+
+	fs.StringVar(&c.AuthHost, "auth-host", envString("AUTH_HOST", ""), "Single host to use when returning from 3rd party auth")
+	cookieDomains := newCookieDomainSliceFlag(envCSV("COOKIE_DOMAIN"), &c.CookieDomains)
+	fs.Var(cookieDomains, "cookie-domain", "Domain to set auth cookie on, can be set multiple times")
+	insecureCookie, err := envBool("INSECURE_COOKIE", false)
 	if err != nil {
 		return c, err
 	}
+	fs.BoolVar(&c.InsecureCookie, "insecure-cookie", insecureCookie, "Use insecure cookies")
+	fs.StringVar(&c.CookieName, "cookie-name", envString("COOKIE_NAME", "_forward_auth"), "Cookie Name")
+	fs.StringVar(&c.CSRFCookieName, "csrf-cookie-name", envString("CSRF_COOKIE_NAME", "_forward_auth_csrf"), "CSRF Cookie Name")
+	fs.StringVar(&c.DefaultAction, "default-action", envString("DEFAULT_ACTION", "auth"), "Default action (auth, allow)")
+	fs.StringVar(&c.DefaultProvider, "default-provider", envString("DEFAULT_PROVIDER", "google"), "Default provider (google, oidc, generic-oauth)")
 
-	// TODO: as log flags have now been parsed maybe we should return here so
-	// any further errors can be logged via logrus instead of printed?
+	domains := newCSVFlag(envCSV("DOMAIN"), &c.Domains)
+	fs.Var(domains, "domain", "Only allow given email domains, can be set multiple times")
+	lifetime, err := envInt("LIFETIME", 43200)
+	if err != nil {
+		return c, err
+	}
+	fs.IntVar(&c.LifetimeString, "lifetime", lifetime, "Lifetime in seconds")
+	fs.StringVar(&c.LogoutRedirect, "logout-redirect", envString("LOGOUT_REDIRECT", ""), "URL to redirect to following logout")
+	matchEither, err := envBool("MATCH_WHITELIST_OR_DOMAIN", false)
+	if err != nil {
+		return c, err
+	}
+	fs.BoolVar(&c.MatchWhitelistOrDomain, "match-whitelist-or-domain", matchEither, "Allow users that match *either* whitelist or domain")
+	fs.StringVar(&c.Path, "url-path", envString("URL_PATH", "/_oauth"), "Callback URL Path")
+	fs.StringVar(&c.SecretString, "secret", envString("SECRET", ""), "Secret used for signing (required)")
+	whitelist := newCSVFlag(envCSV("WHITELIST"), &c.Whitelist)
+	fs.Var(whitelist, "whitelist", "Only allow given email addresses, can be set multiple times")
+	port, err := envInt("PORT", 4181)
+	if err != nil {
+		return c, err
+	}
+	fs.IntVar(&c.Port, "port", port, "Port to listen on")
 
-	// TODO: Rename "Validate" method to "Setup" and move all below logic
+	// Google provider
+	fs.StringVar(&c.Providers.Google.ClientID, "providers.google.client-id", envString("PROVIDERS_GOOGLE_CLIENT_ID", ""), "Google Client ID")
+	fs.StringVar(&c.Providers.Google.ClientSecret, "providers.google.client-secret", envString("PROVIDERS_GOOGLE_CLIENT_SECRET", ""), "Google Client Secret")
+	fs.StringVar(&c.Providers.Google.Prompt, "providers.google.prompt", envString("PROVIDERS_GOOGLE_PROMPT", "select_account"), "Space separated list of OpenID prompt options")
 
-	// Setup
-	// Set default provider and syntax on any rules where it's not specified
-	for _, rule := range c.Rules {
-		if rule.Provider == "" {
-			rule.Provider = c.DefaultProvider
+	// OIDC provider
+	fs.StringVar(&c.Providers.OIDC.IssuerURL, "providers.oidc.issuer-url", envString("PROVIDERS_OIDC_ISSUER_URL", ""), "OIDC Issuer URL")
+	fs.StringVar(&c.Providers.OIDC.ClientID, "providers.oidc.client-id", envString("PROVIDERS_OIDC_CLIENT_ID", ""), "OIDC Client ID")
+	fs.StringVar(&c.Providers.OIDC.ClientSecret, "providers.oidc.client-secret", envString("PROVIDERS_OIDC_CLIENT_SECRET", ""), "OIDC Client Secret")
+	fs.StringVar(&c.Providers.OIDC.Resource, "providers.oidc.resource", envString("PROVIDERS_OIDC_RESOURCE", ""), "Optional resource indicator")
+
+	// Generic OAuth provider
+	fs.StringVar(&c.Providers.GenericOAuth.AuthURL, "providers.generic-oauth.auth-url", envString("PROVIDERS_GENERIC_OAUTH_AUTH_URL", ""), "Auth/Login URL")
+	fs.StringVar(&c.Providers.GenericOAuth.TokenURL, "providers.generic-oauth.token-url", envString("PROVIDERS_GENERIC_OAUTH_TOKEN_URL", ""), "Token URL")
+	fs.StringVar(&c.Providers.GenericOAuth.UserURL, "providers.generic-oauth.user-url", envString("PROVIDERS_GENERIC_OAUTH_USER_URL", ""), "URL used to retrieve user info")
+	fs.StringVar(&c.Providers.GenericOAuth.ClientID, "providers.generic-oauth.client-id", envString("PROVIDERS_GENERIC_OAUTH_CLIENT_ID", ""), "Generic OAuth Client ID")
+	fs.StringVar(&c.Providers.GenericOAuth.ClientSecret, "providers.generic-oauth.client-secret", envString("PROVIDERS_GENERIC_OAUTH_CLIENT_SECRET", ""), "Generic OAuth Client Secret")
+	fs.StringVar(&c.Providers.GenericOAuth.Resource, "providers.generic-oauth.resource", envString("PROVIDERS_GENERIC_OAUTH_RESOURCE", ""), "Optional resource indicator")
+	fs.StringVar(&c.Providers.GenericOAuth.TokenStyle, "providers.generic-oauth.token-style", envString("PROVIDERS_GENERIC_OAUTH_TOKEN_STYLE", "header"), "How token is presented when querying the User URL (header, query)")
+
+	defaultScopes := envCSV("PROVIDERS_GENERIC_OAUTH_SCOPE")
+	if len(defaultScopes) == 0 {
+		defaultScopes = []string{"profile", "email"}
+	}
+	scopesList := CommaSeparatedList{}
+	scopesFlag := newCSVFlag(defaultScopes, &scopesList)
+	fs.Var(scopesFlag, "providers.generic-oauth.scope", "Scopes")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
 		}
-		if rule.Syntax == "" {
-			rule.Syntax = c.DefaultRuleSyntax
-		}
+		return c, err
 	}
 
-	// Backwards compatability
-	if c.CookieSecretLegacy != "" && c.SecretString == "" {
-		fmt.Println("cookie-secret config option is deprecated, please use secret")
-		c.SecretString = c.CookieSecretLegacy
+	c.Providers.GenericOAuth.Scopes = []string(scopesList)
+
+	// Validate choice flags
+	if err := validateChoice("log-level", c.LogLevel, []string{"trace", "debug", "info", "warn", "error", "fatal", "panic"}); err != nil {
+		return c, err
 	}
-	if c.ClientIdLegacy != "" {
-		c.Providers.Google.ClientID = c.ClientIdLegacy
+	if err := validateChoice("log-format", c.LogFormat, []string{"text", "json", "pretty"}); err != nil {
+		return c, err
 	}
-	if c.ClientSecretLegacy != "" {
-		c.Providers.Google.ClientSecret = c.ClientSecretLegacy
+	if err := validateChoice("default-action", c.DefaultAction, []string{"auth", "allow"}); err != nil {
+		return c, err
 	}
-	if c.PromptLegacy != "" {
-		fmt.Println("prompt config option is deprecated, please use providers.google.prompt")
-		c.Providers.Google.Prompt = c.PromptLegacy
+	if err := validateChoice("default-provider", c.DefaultProvider, []string{"google", "oidc", "generic-oauth"}); err != nil {
+		return c, err
 	}
-	if c.CookieSecureLegacy != "" {
-		fmt.Println("cookie-secure config option is deprecated, please use insecure-cookie")
-		secure, err := strconv.ParseBool(c.CookieSecureLegacy)
-		if err != nil {
-			return c, err
-		}
-		c.InsecureCookie = !secure
-	}
-	if len(c.CookieDomainsLegacy) > 0 {
-		fmt.Println("cookie-domains config option is deprecated, please use cookie-domain")
-		c.CookieDomains = append(c.CookieDomains, c.CookieDomainsLegacy...)
+	if err := validateChoice("providers.generic-oauth.token-style", c.Providers.GenericOAuth.TokenStyle, []string{"header", "query"}); err != nil {
+		return c, err
 	}
 
 	// Transformations
@@ -137,144 +167,27 @@ func NewConfig(args []string) (*Config, error) {
 	return c, nil
 }
 
-func (c *Config) parseFlags(args []string) error {
-	p := flags.NewParser(c, flags.Default|flags.IniUnknownOptionHandler)
-	p.UnknownOptionHandler = c.parseUnknownFlag
-
-	i := flags.NewIniParser(p)
-	c.Config = func(s string) error {
-		// Try parsing at as an ini
-		err := i.ParseFile(s)
-
-		// If it fails with a syntax error, try converting legacy to ini
-		if err != nil && strings.Contains(err.Error(), "malformed key=value") {
-			converted, convertErr := convertLegacyToIni(s)
-			if convertErr != nil {
-				// If conversion fails, return the original error
-				return err
-			}
-
-			fmt.Println("config format deprecated, please use ini format")
-			return i.Parse(converted)
-		}
-
-		return err
-	}
-
-	_, err := p.ParseArgs(args)
-	if err != nil {
-		return handleFlagError(err)
-	}
-
-	return nil
-}
-
-func (c *Config) parseUnknownFlag(option string, arg flags.SplitArgument, args []string) ([]string, error) {
-	// Parse rules in the format "rule.<name>.<param>"
-	parts := strings.Split(option, ".")
-	if len(parts) == 3 && parts[0] == "rule" {
-		// Ensure there is a name
-		name := parts[1]
-		if len(name) == 0 {
-			return args, errors.New("route name is required")
-		}
-
-		// Get value, or pop the next arg
-		val, ok := arg.Value()
-		if !ok && len(args) > 1 {
-			val = args[0]
-			args = args[1:]
-		}
-
-		// Check value
-		if len(val) == 0 {
-			return args, errors.New("route param value is required")
-		}
-
-		// Unquote if required
-		if val[0] == '"' {
-			var err error
-			val, err = strconv.Unquote(val)
-			if err != nil {
-				return args, err
-			}
-		}
-
-		// Get or create rule
-		rule, ok := c.Rules[name]
-		if !ok {
-			rule = NewRule()
-			c.Rules[name] = rule
-		}
-
-		// Add param value to rule
-		switch parts[2] {
-		case "action":
-			rule.Action = val
-		case "rule":
-			rule.Rule = val
-		case "provider":
-			rule.Provider = val
-		case "syntax":
-			rule.Syntax = val
-		case "whitelist":
-			list := CommaSeparatedList{}
-			list.UnmarshalFlag(val)
-			rule.Whitelist = list
-		case "domains":
-			list := CommaSeparatedList{}
-			list.UnmarshalFlag(val)
-			rule.Domains = list
-		default:
-			return args, fmt.Errorf("invalid route param: %v", option)
-		}
-	} else {
-		return args, fmt.Errorf("unknown flag: %v", option)
-	}
-
-	return args, nil
-}
-
-func handleFlagError(err error) error {
-	flagsErr, ok := err.(*flags.Error)
-	if ok && flagsErr.Type == flags.ErrHelp {
-		// Library has just printed cli help
-		os.Exit(0)
-	}
-
-	return err
-}
-
-var legacyFileFormat = regexp.MustCompile(`(?m)^([a-z-]+) (.*)$`)
-
-func convertLegacyToIni(name string) (io.Reader, error) {
-	b, err := ioutil.ReadFile(name)
-	if err != nil {
-		return nil, err
-	}
-
-	return bytes.NewReader(legacyFileFormat.ReplaceAll(b, []byte("$1=$2"))), nil
-}
-
-// Validate validates a config object
+// Validate validates a config object.
 func (c *Config) Validate() {
-	// Check for show stopper errors
 	if len(c.Secret) == 0 {
-		log.Fatal("\"secret\" option must be set")
+		logFatal("\"secret\" option must be set")
+	} else if len(c.Secret) < 32 {
+		log.Warn("Weak secret configured; recommend at least 32 bytes", "length", len(c.Secret))
 	}
 
-	// Setup default provider
-	err := c.setupProvider(c.DefaultProvider)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	// Check rules (validates the rule and the rule provider)
-	for _, rule := range c.Rules {
-		err = rule.Validate(c)
-		if err != nil {
-			log.Fatal(err)
+	if c.LogoutRedirect != "" {
+		u, err := url.Parse(c.LogoutRedirect)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			logFatal("invalid logout-redirect URL: must be an absolute http or https URL", "url", c.LogoutRedirect)
 		}
+	}
+
+	if c.DefaultProvider == "generic-oauth" && c.Providers.GenericOAuth.TokenStyle == "query" {
+		log.Warn("providers.generic-oauth.token-style=query exposes access tokens in URL query strings; prefer \"header\"")
+	}
+
+	if err := c.setupProvider(c.DefaultProvider); err != nil {
+		logFatal(err.Error())
 	}
 }
 
@@ -283,7 +196,7 @@ func (c Config) String() string {
 	return string(jsonConf)
 }
 
-// GetProvider returns the provider of the given name
+// GetProvider returns the provider of the given name.
 func (c *Config) GetProvider(name string) (provider.Provider, error) {
 	switch name {
 	case "google":
@@ -297,101 +210,131 @@ func (c *Config) GetProvider(name string) (provider.Provider, error) {
 	return nil, fmt.Errorf("Unknown provider: %s", name)
 }
 
-// GetConfiguredProvider returns the provider of the given name, if it has been
-// configured. Returns an error if the provider is unknown, or hasn't been configured
+// GetConfiguredProvider returns the provider of the given name if it is configured.
 func (c *Config) GetConfiguredProvider(name string) (provider.Provider, error) {
-	// Check the provider has been configured
-	if !c.providerConfigured(name) {
+	if name != c.DefaultProvider {
 		return nil, fmt.Errorf("Unconfigured provider: %s", name)
 	}
 
 	return c.GetProvider(name)
 }
 
-func (c *Config) providerConfigured(name string) bool {
-	// Check default provider
-	if name == c.DefaultProvider {
-		return true
-	}
-
-	// Check rule providers
-	for _, rule := range c.Rules {
-		if name == rule.Provider {
-			return true
-		}
-	}
-
-	return false
-}
-
 func (c *Config) setupProvider(name string) error {
-	// Check provider exists
 	p, err := c.GetProvider(name)
 	if err != nil {
 		return err
 	}
 
-	// Setup
-	err = p.Setup()
-	if err != nil {
-		return err
-	}
+	return p.Setup()
+}
 
+func validateChoice(name, value string, allowed []string) error {
+	if !slices.Contains(allowed, value) {
+		return fmt.Errorf("invalid value %q for %s, must be one of: %s", value, name, strings.Join(allowed, ", "))
+	}
 	return nil
 }
 
-// Rule holds defined rules
-type Rule struct {
-	Action    string
-	Rule      string
-	Provider  string
-	Whitelist CommaSeparatedList
-	Domains   CommaSeparatedList
-	Syntax    string
+func envString(key, fallback string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return fallback
 }
 
-// NewRule creates a new rule object
-func NewRule() *Rule {
-	return &Rule{
-		Action: "auth",
+func envBool(key string, fallback bool) (bool, error) {
+	v, ok := os.LookupEnv(key)
+	if !ok || v == "" {
+		return fallback, nil
 	}
+	return strconv.ParseBool(v)
 }
 
-func (r *Rule) formattedRule() string {
-	// Traefik implements their own "Host" matcher and then offers "HostRegexp"
-	// to invoke the mux "Host" matcher. This ensures the mux version is used
-	return strings.ReplaceAll(r.Rule, "Host(", "HostRegexp(")
+func envInt(key string, fallback int) (int, error) {
+	v, ok := os.LookupEnv(key)
+	if !ok || v == "" {
+		return fallback, nil
+	}
+	return strconv.Atoi(v)
 }
 
-// Validate validates a rule
-func (r *Rule) Validate(c *Config) error {
-	if r.Action != "auth" && r.Action != "allow" {
-		return errors.New("invalid rule action, must be \"auth\" or \"allow\"")
+func envCSV(key string) []string {
+	v, ok := os.LookupEnv(key)
+	if !ok || v == "" {
+		return nil
 	}
-
-	if r.Syntax == "" {
-		r.Syntax = c.DefaultRuleSyntax
-	}
-
-	if r.Syntax != "v2" && r.Syntax != "v3" {
-		return fmt.Errorf("invalid rule syntax %q, must be \"v2\" or \"v3\"", r.Syntax)
-	}
-
-	return c.setupProvider(r.Provider)
+	return strings.Split(v, ",")
 }
 
-// Legacy support for comma separated lists
-
-// CommaSeparatedList provides legacy support for config values provided as csv
+// CommaSeparatedList represents a comma-separated string slice flag.
 type CommaSeparatedList []string
 
-// UnmarshalFlag converts a comma separated list to an array
-func (c *CommaSeparatedList) UnmarshalFlag(value string) error {
-	*c = append(*c, strings.Split(value, ",")...)
+type csvFlag struct {
+	target *CommaSeparatedList
+	isSet  bool
+}
+
+func newCSVFlag(defaults []string, target *CommaSeparatedList) *csvFlag {
+	if len(defaults) > 0 {
+		*target = append(*target, defaults...)
+	}
+	return &csvFlag{target: target}
+}
+
+func (f *csvFlag) String() string {
+	if f.target == nil {
+		return ""
+	}
+	return strings.Join(*f.target, ",")
+}
+
+func (f *csvFlag) Set(value string) error {
+	if !f.isSet {
+		*f.target = nil
+		f.isSet = true
+	}
+	if value == "" {
+		return nil
+	}
+	*f.target = append(*f.target, strings.Split(value, ",")...)
 	return nil
 }
 
-// MarshalFlag converts an array back to a comma separated list
-func (c *CommaSeparatedList) MarshalFlag() (string, error) {
-	return strings.Join(*c, ","), nil
+type cookieDomainSliceFlag struct {
+	target *[]CookieDomain
+	isSet  bool
+}
+
+func newCookieDomainSliceFlag(defaults []string, target *[]CookieDomain) *cookieDomainSliceFlag {
+	for _, d := range defaults {
+		if d != "" {
+			*target = append(*target, *NewCookieDomain(d))
+		}
+	}
+	return &cookieDomainSliceFlag{target: target}
+}
+
+func (f *cookieDomainSliceFlag) String() string {
+	if f.target == nil {
+		return ""
+	}
+	var out []string
+	for _, d := range *f.target {
+		out = append(out, d.Domain)
+	}
+	return strings.Join(out, ",")
+}
+
+func (f *cookieDomainSliceFlag) Set(value string) error {
+	if !f.isSet {
+		*f.target = nil
+		f.isSet = true
+	}
+	if value == "" {
+		return nil
+	}
+	for _, d := range strings.Split(value, ",") {
+		*f.target = append(*f.target, *NewCookieDomain(d))
+	}
+	return nil
 }
