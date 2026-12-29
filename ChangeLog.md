@@ -32,3 +32,4 @@
 - Bounded provider JSON response decoding with `io.LimitReader` (1 MB) in `google` and `generic-oauth`.
 - Removed dead `go-flags` struct tags from provider structs and replaced deprecated `io/ioutil` in provider tests.
 - Updated GitHub Actions workflows (`ci.yml`, `codeql-analysis.yml`, `release.yml`) to `actions/checkout@v7`, `actions/setup-go@v7`, `github/codeql-action/*@v4`, and built-in `gh release upload` (removing `dep ensure`, `octokit/request-action`, and `actions/upload-release-asset@v1`).
+- Rendered a minimal HTML `401 Not authorized` page with a `<config.Path>/logout` link for browser requests (`Accept: text/html`) on invalid cookie or rejected email; non-HTML clients continue receiving plain text `401`.

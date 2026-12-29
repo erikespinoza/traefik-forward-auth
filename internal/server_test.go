@@ -109,8 +109,17 @@ func TestServerAuthHandlerInvalid(t *testing.T) {
 	c = MakeCookie(req, "test@example.com")
 	config.Domains = []string{"test.com"}
 
-	res, _ = doHttpRequest(req, c)
+	res, body := doHttpRequest(req, c)
 	assert.Equal(401, res.StatusCode)
+	assert.Equal("Not authorized\n", body)
+
+	// Browser requests should get HTML 401 with logout link
+	req = newDefaultHttpRequest("/foo")
+	req.Header.Add("Accept", "text/html,application/xhtml+xml")
+	res, body = doHttpRequest(req, c)
+	assert.Equal(401, res.StatusCode)
+	assert.Contains(res.Header.Get("Content-Type"), "text/html")
+	assert.Contains(body, `href="/_oauth/logout"`)
 }
 
 func TestServerAuthHandlerExpired(t *testing.T) {

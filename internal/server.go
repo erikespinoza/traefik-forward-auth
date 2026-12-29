@@ -1,9 +1,12 @@
 package tfa
 
 import (
+	"fmt"
+	"html"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/thomseddon/traefik-forward-auth/internal/provider"
 )
@@ -84,14 +87,14 @@ func (s *Server) AuthHandler(providerName string) http.HandlerFunc {
 				s.authRedirect(logger, w, r, p)
 			} else {
 				logger.Warn("Invalid cookie", "error", err)
-				http.Error(w, "Not authorized", http.StatusUnauthorized)
+				unauthorized(w, r)
 			}
 			return
 		}
 
 		if !ValidateEmail(email) {
 			logger.Warn("Invalid email", "email", email)
-			http.Error(w, "Not authorized", http.StatusUnauthorized)
+			unauthorized(w, r)
 			return
 		}
 
@@ -212,4 +215,16 @@ func (s *Server) logger(r *http.Request, handler, msg string) *slog.Logger {
 
 	logger.Debug(msg)
 	return logger
+}
+
+func unauthorized(w http.ResponseWriter, r *http.Request) {
+	if strings.Contains(r.Header.Get("Accept"), "text/html") {
+		logoutURL := html.EscapeString(config.Path + "/logout")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprintf(w, "<!doctype html><html><head><meta charset=\"utf-8\"><title>Not authorized</title></head><body><p>Not authorized.</p><p><a href=\"%s\">Log out</a></p></body></html>\n", logoutURL)
+		return
+	}
+
+	http.Error(w, "Not authorized", http.StatusUnauthorized)
 }
