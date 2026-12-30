@@ -93,7 +93,7 @@ func (s *Server) AuthHandler(providerName string) http.HandlerFunc {
 		}
 
 		if !ValidateEmail(email) {
-			logger.Warn("Invalid email", "email", email)
+			logger.Warn("Invalid email", "email", sanitizeLog(email))
 			unauthorized(w, r)
 			return
 		}
@@ -130,9 +130,15 @@ func (s *Server) AuthCallbackHandler() http.HandlerFunc {
 			return
 		}
 
+		if !isAllowedRedirect(r, redirect) {
+			logger.Warn("Invalid redirect URL in csrf state", "redirect", sanitizeLog(redirect))
+			http.Error(w, "Not authorized", http.StatusUnauthorized)
+			return
+		}
+
 		p, err := config.GetConfiguredProvider(providerName)
 		if err != nil {
-			logger.Warn("Invalid provider in csrf cookie", "error", err, "provider", providerName)
+			logger.Warn("Invalid provider in csrf cookie", "error", err, "provider", sanitizeLog(providerName))
 			http.Error(w, "Not authorized", http.StatusUnauthorized)
 			return
 		}
@@ -155,9 +161,9 @@ func (s *Server) AuthCallbackHandler() http.HandlerFunc {
 
 		http.SetCookie(w, MakeCookie(r, user.Email))
 		logger.Info("Successfully generated auth cookie, redirecting user.",
-			"provider", providerName,
-			"redirect", redirect,
-			"user", user.Email,
+			"provider", sanitizeLog(providerName),
+			"redirect", sanitizeLog(redirect),
+			"user", sanitizeLog(user.Email),
 		)
 
 		http.Redirect(w, r, redirect, http.StatusTemporaryRedirect)
@@ -206,15 +212,40 @@ func (s *Server) authRedirect(logger *slog.Logger, w http.ResponseWriter, r *htt
 func (s *Server) logger(r *http.Request, handler, msg string) *slog.Logger {
 	logger := log.With(
 		"handler", handler,
-		"method", r.Header.Get("X-Forwarded-Method"),
-		"proto", r.Header.Get("X-Forwarded-Proto"),
-		"host", r.Header.Get("X-Forwarded-Host"),
-		"uri", r.Header.Get("X-Forwarded-Uri"),
-		"source_ip", r.Header.Get("X-Forwarded-For"),
+		"method", sanitizeLog(r.Header.Get("X-Forwarded-Method")),
+		"proto", sanitizeLog(r.Header.Get("X-Forwarded-Proto")),
+		"host", sanitizeLog(r.Header.Get("X-Forwarded-Host")),
+		"uri", sanitizeLog(r.Header.Get("X-Forwarded-Uri")),
+		"source_ip", sanitizeLog(r.Header.Get("X-Forwarded-For")),
 	)
 
 	logger.Debug(msg)
 	return logger
+}
+
+func sanitizeLog(s string) string {
+	s = strings.ReplaceAll(s, "\n", "")
+	s = strings.ReplaceAll(s, "\r", "")
+	return s
+}
+
+func isAllowedRedirect(r *http.Request, redirect string) bool {
+	u, err := url.Parse(redirect)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+
+	reqHost := strings.Split(r.Host, ":")[0]
+	targetHost := strings.Split(u.Host, ":")[0]
+	if targetHost == reqHost {
+		return true
+	}
+
+	if matched, _ := matchCookieDomains(targetHost); matched {
+		return true
+	}
+
+	return false
 }
 
 func unauthorized(w http.ResponseWriter, r *http.Request) {

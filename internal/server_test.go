@@ -195,15 +195,31 @@ func TestServerAuthCallback(t *testing.T) {
 	res, _ = doHttpRequest(req, c)
 	assert.Equal(401, res.StatusCode)
 
-	req = newHTTPRequest("GET", "http://example.com/_oauth?state="+nonce+":google:http://redirect")
+	req = newHTTPRequest("GET", "http://example.com/_oauth?state="+nonce+":google:http://evil.example/phish")
+	c = MakeCSRFCookie(req, nonce)
+	res, _ = doHttpRequest(req, c)
+	assert.Equal(401, res.StatusCode)
+
+	req = newHTTPRequest("GET", "http://example.com/_oauth?state="+nonce+":google:http://example.com/redirect")
 	c = MakeCSRFCookie(req, nonce)
 	res, _ = doHttpRequest(req, c)
 	require.Equal(307, res.StatusCode)
 
 	fwd, _ := res.Location()
 	assert.Equal("http", fwd.Scheme)
-	assert.Equal("redirect", fwd.Host)
-	assert.Equal("", fwd.Path)
+	assert.Equal("example.com", fwd.Host)
+	assert.Equal("/redirect", fwd.Path)
+
+	// Should allow cross-subdomain redirect matching COOKIE_DOMAIN
+	config.CookieDomains = []CookieDomain{*NewCookieDomain("example.com")}
+	req = newHTTPRequest("GET", "http://auth.example.com/_oauth?state="+nonce+":google:http://app.example.com/dash")
+	c = MakeCSRFCookie(req, nonce)
+	res, _ = doHttpRequest(req, c)
+	require.Equal(307, res.StatusCode)
+	fwd, _ = res.Location()
+	assert.Equal("http", fwd.Scheme)
+	assert.Equal("app.example.com", fwd.Host)
+	assert.Equal("/dash", fwd.Path)
 }
 
 func TestServerAuthCallbackExchangeFailure(t *testing.T) {
@@ -223,7 +239,7 @@ func TestServerAuthCallbackExchangeFailure(t *testing.T) {
 		Path:   "/userinfo",
 	}
 
-	req := newDefaultHttpRequest("/_oauth?state=12345678901234567890123456789012:google:http://redirect")
+	req := newDefaultHttpRequest("/_oauth?state=12345678901234567890123456789012:google:http://example.com/redirect")
 	c := MakeCSRFCookie(req, "12345678901234567890123456789012")
 	res, _ := doHttpRequest(req, c)
 	assert.Equal(503, res.StatusCode)
@@ -248,7 +264,7 @@ func TestServerAuthCallbackUserFailure(t *testing.T) {
 		Path:   "/userinfo",
 	}
 
-	req := newDefaultHttpRequest("/_oauth?state=12345678901234567890123456789012:google:http://redirect")
+	req := newDefaultHttpRequest("/_oauth?state=12345678901234567890123456789012:google:http://example.com/redirect")
 	c := MakeCSRFCookie(req, "12345678901234567890123456789012")
 	res, _ := doHttpRequest(req, c)
 	assert.Equal(503, res.StatusCode)
